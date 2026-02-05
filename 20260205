@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>対戦型ムラハ</title>
+    <style>
+        :root { --p-brown: #5d4037; --bg: #eaddca; --hole: #3e2723; --yellow: #ffeb3b; }
+        body { font-family: sans-serif; background: var(--bg); display: flex; flex-direction: column; align-items: center; margin: 0; padding: 10px; touch-action: manipulation; }
+        .status-panel { background: white; padding: 10px 20px; border-radius: 25px; margin: 10px 0; font-weight: bold; border: 2px solid var(--p-brown); text-align: center; width: 90%; max-width: 500px; min-height: 1.2em; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+        .main-layout { display: flex; align-items: center; gap: 15px; position: relative; flex-wrap: wrap; justify-content: center; }
+        #game-container { background: var(--p-brown); padding: 15px; border-radius: 15px; box-shadow: 0 10px 25px rgba(0,0,0,0.4); border: 5px solid #3e2723; position: relative; }
+        .board { display: grid; gap: 8px; }
+        .hole { width: calc(85vw / var(--cols)); height: calc(85vw / var(--cols)); max-width: 65px; max-height: 65px; background: var(--hole); border-radius: 50%; position: relative; display: flex; align-items: center; justify-content: center; border: 2px solid #2d1b10; box-shadow: inset 0 4px 8px rgba(0,0,0,0.5); }
+        .seed-container { display: flex; flex-wrap: wrap; justify-content: center; width: 75%; height: 75%; align-content: center; pointer-events: none; }
+        .seed-dot { width: 5px; height: 5px; background: #fff; border-radius: 50%; margin: 1px; box-shadow: 1px 1px 1px rgba(0,0,0,0.5); }
+        .seed-count { position: absolute; right: -8px; top: 5%; color: var(--yellow); font-weight: 900; text-shadow: 1px 1px 3px #000; font-size: 1rem; z-index: 10; }
+        .hole.selectable { cursor: pointer; border-color: #ffb300; box-shadow: 0 0 15px #ffb300; }
+        .hole.active { background: #8d6e63; border-color: white; transform: scale(1.1); z-index: 5; }
+        .hole.capturing { animation: blink 0.4s infinite alternate; border-color: #ff1744; }
+        @keyframes blink { from { opacity: 1; } to { opacity: 0.3; } }
+        #hand-display { background: #fff; color: #c62828; padding: 15px; border-radius: 12px; border: 3px solid var(--p-brown); font-weight: bold; min-width: 100px; text-align: center; visibility: hidden; }
+        #hand-num { font-size: 2rem; display: block; }
+        .score-row { display: flex; gap: 10px; margin-top: 15px; width: 100%; justify-content: center; max-width: 500px; }
+        .score-badge { padding: 10px; border-radius: 10px; color: white; flex: 1; text-align: center; font-weight: bold; font-size: 0.8rem; }
+        .enemy { background: #c62828; } .player { background: #2e7d32; }
+        .overlay { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,0.95); color: white; padding: 25px; border-radius: 15px; display: none; z-index: 1000; text-align: center; width: 80%; border: 3px solid #ffb300; font-size: 1.5rem; }
+        .controls { margin-top: 15px; display: flex; gap: 20px; justify-content: center; width: 100%; }
+        button.action-btn { padding: 12px 18px; border-radius: 10px; border: none; background: var(--p-brown); color: white; font-weight: bold; cursor: pointer; min-width: 130px; box-shadow: 0 4px #2d1b10; font-size: 0.9rem; }
+        .hidden { display: none; }
+    </style>
+</head>
+<body>
+    <h3 style="margin: 10px 0 5px;">対戦型ムラハ (M'raha)</h3>
+    <div id="setup">
+        <button class="action-btn" onclick="init(16)">16マス</button>
+        <button class="action-btn" onclick="init(32)">32マス</button>
+    </div>
+    <div id="game-ui" class="hidden">
+        <div class="status-panel" id="msg">自陣の穴を選んでください</div>
+        <div class="main-layout">
+            <div id="game-container">
+                <div id="board" class="board"></div>
+                <div id="overlay" class="overlay"></div>
+            </div>
+            <div id="hand-display"><span style="font-size:0.8rem;color:#555">手持ち駒</span><span id="hand-num">0</span></div>
+        </div>
+        <div class="controls" id="dir-ui" style="visibility: hidden;">
+            <button class="action-btn" onclick="startMove('ccw')">反時計回り</button>
+            <button class="action-btn" onclick="startMove('cw')">時計回り</button>
+        </div>
+        <div class="score-row">
+            <div class="score-badge enemy">敵陣合計: <span id="e-total">0</span></div>
+            <div class="score-badge player">自陣合計: <span id="p-total">0</span></div>
+        </div>
+    </div>
+<script>
+    let bSize, cols, seeds, turn = 1, busy = false, sel = null, gameOver = false;
+    const delay = 667; // 1.5倍速
+    const captDelay = 3000;
+
+    function init(s) {
+        bSize = s; cols = s/4; document.documentElement.style.setProperty('--cols', cols);
+        seeds = Array.from({length: 4}, () => Array(cols).fill(2));
+        document.getElementById('setup').classList.add('hidden');
+        document.getElementById('game-ui').classList.remove('hidden');
+        draw();
+    }
+
+    function draw() {
+        const b = document.getElementById('board'); b.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+        b.innerHTML = ''; let et = 0, pt = 0;
+        seeds.forEach((row, r) => row.forEach((val, c) => {
+            const h = document.createElement('div'); h.className = 'hole'; h.id = `h-${r}-${c}`;
+            h.innerHTML = `<span class="seed-count">${val}</span><div class="seed-container"></div>`;
+            const container = h.querySelector('.seed-container');
+            for(let i=0; i<Math.min(val, 12); i++) container.innerHTML += '<div class="seed-dot"></div>';
+            if (!busy && !gameOver && turn === 1 && r >= 2 && val > 0) {
+                h.classList.add('selectable'); h.onclick = () => { sel={r,c}; document.getElementById('dir-ui').style.visibility='visible'; msg("回り方を選択してください"); };
+            }
+            b.appendChild(h); if (r < 2) et += val; else pt += val;
+        }));
+        document.getElementById('e-total').innerText = et; document.getElementById('p-total').innerText = pt;
+    }
+
+    function updateHand(n) {
+        const h = document.getElementById('hand-display');
+        if(n > 0) { document.getElementById('hand-num').innerText = n; h.style.visibility = 'visible'; }
+        else { h.style.visibility = 'hidden'; }
+    }
+
+    function msg(t) { document.getElementById('msg').innerText = t; }
+
+    function startMove(d) { document.getElementById('dir-ui').style.visibility='hidden'; move(sel.r, sel.c, d); }
+
+    async function move(r, c, d) {
+        busy = true; let hand = seeds[r][c]; seeds[r][c] = 0; draw();
+        let curr = {r, c}; updateHand(hand);
+        msg(turn === 1 ? "あなたの移動中..." : "機械の移動中...");
+
+        while (hand > 0) {
+            await new Promise(res => setTimeout(res, delay));
+            curr = getNextPos(curr.r, curr.c, d, turn);
+            seeds[curr.r][curr.c]++; hand--;
+            updateHand(hand); draw();
+            document.getElementById(`h-${curr.r}-${curr.c}`).classList.add('active');
+
+            if (checkVictory()) { gameOver = true; break; }
+
+            if (hand === 0) {
+                let original = seeds[curr.r][curr.c] - 1;
+                if (original > 0) {
+                    let fr = (turn === 1) ? 2 : 1; let opp = (turn === 1) ? 1 : 2;
+                    if (curr.r === fr && seeds[opp][curr.c] > 0) {
+                        document.getElementById(`h-${opp}-${curr.c}`).classList.add('capturing'); 
+                        msg("相手の駒を奪取！");
+                        await new Promise(res => setTimeout(res, captDelay));
+                        
+                        hand = seeds[curr.r][curr.c] + seeds[opp][curr.c];
+                        seeds[curr.r][curr.c] = 0; seeds[opp][curr.c] = 0;
+                        updateHand(hand);
+                        
+                        // 次に動き出す前にメッセージを更新（または空にする）
+                        msg(turn === 1 ? "まき直し中..." : "機械がまき直し中...");
+                        
+                        if (checkVictory()) { gameOver = true; break; }
+                        draw();
+                    } else { 
+                        hand = seeds[curr.r][curr.c]; 
+                        seeds[curr.r][curr.c] = 0; 
+                        updateHand(hand);
+                        msg(turn === 1 ? "続けてまきます" : "機械が継続中...");
+                        draw();
+                    }
+                }
+            }
+        }
+        if (gameOver) { updateHand(0); return; }
+        updateHand(0); msg("ターン終了"); await new Promise(res => setTimeout(res, 800));
+        turn = 1 - turn; busy = false; draw();
+        if (turn === 0) ai(); else msg("あなたの番です");
+    }
+
+    function getNextPos(r, c, d, p) {
+        const top = (p === 1) ? 2 : 0, bot = (p === 1) ? 3 : 1;
+        if (d === 'cw') {
+            if (r === top) { if (c < cols - 1) return {r, c: c + 1}; return {r: bot, c: cols - 1}; }
+            else { if (c > 0) return {r, c: c - 1}; return {r: top, c: 0}; }
+        } else {
+            if (r === top) { if (c > 0) return {r, c: c - 1}; return {r: bot, c: 0}; }
+            else { if (c < cols - 1) return {r, c: c + 1}; return {r: top, c: cols - 1}; }
+        }
+    }
+
+    async function ai() {
+        if(gameOver) return;
+        let moves = []; seeds.slice(0,2).forEach((row, r) => row.forEach((v, c) => { if(v>0) moves.push({r,c}); }));
+        if(moves.length === 0) return;
+        const m = moves[Math.floor(Math.random()*moves.length)];
+        move(m.r, m.c, Math.random() > 0.5 ? 'cw' : 'ccw');
+    }
+
+    function checkVictory() {
+        const enemyFrontEmpty = seeds[1].every(s => s === 0);
+        const playerFrontEmpty = seeds[2].every(s => s === 0);
+        const overlay = document.getElementById('overlay');
+        if (enemyFrontEmpty) { overlay.innerText="あなたの勝ち！"; overlay.style.display='block'; return true; }
+        if (playerFrontEmpty) { overlay.innerText="機械の勝ち！"; overlay.style.display='block'; return true; }
+        return false;
+    }
+</script>
+</body>
+</html>
